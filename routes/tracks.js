@@ -1,131 +1,100 @@
 const express = require('express')
 const multer = require('multer')
-const { supabase } = require('../lib/supabase')
+const supabase = require('../lib/supabase')
 const router = express.Router()
-
-// ✅ 100% NATIVE UUID - NO DEPENDENCIES
-const generateId = () => {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-    const r = Math.random() * 16 | 0
-    const v = c === 'x' ? r : (r & 0x3 | 0x8)
-    return v.toString(16)
-  })
-}
 
 const upload = multer({ 
   storage: multer.memoryStorage(),
-  limits: { fileSize: 100 * 1024 * 1024 }
+  limits: { fileSize: 100 * 1024 * 1024 } // 100MB
 })
 
-// GET /api/tracks
+// GET /api/tracks - List tracks with genre join
 router.get('/', async (req, res) => {
   try {
-    const { genre, search, limit = 20, page = 1 } = req.query
-    const offset = (page - 1) * parseInt(limit)
-
+    const { genre_id, search } = req.query
+    
     let query = supabase
-      .from('cms_tracks')
-      .select(`
-        *,
-        genres!inner(name, color)
-      `)
+      .from('tracks')
+      .select('*, genres(name, color)')
       .eq('is_active', true)
       .order('created_at', { ascending: false })
 
-    if (genre) query = query.eq('genre_id', genre)
+    if (genre_id) query = query.eq('genre_id', genre_id)
     if (search) query = query.ilike('title', `%${search}%`)
 
-    const { data, error, count } = await query.range(offset, offset + parseInt(limit) - 1)
-
-    if (error) throw error
-    
-    res.json({
-      tracks: data || [],
-      total: count || 0,
-      page: parseInt(page),
-      limit: parseInt(limit)
-    })
+    const { data, error } = await query
+    if (error) return res.status(400).json({ error: error.message })
+    res.json(data || [])
   } catch (error) {
     res.status(500).json({ error: error.message })
   }
 })
 
-// POST /api/tracks
+// POST /api/tracks - Upload track + thumbnail
 router.post('/', upload.fields([
-  { name: 'thumbnail', maxCount: 1 },
-  { name: 'audio', maxCount: 1 }
+  { name: 'audio', maxCount: 1 },
+  { name: 'thumbnail', maxCount: 1 }
 ]), async (req, res) => {
   try {
-    const { title, artist, genre_id, duration } = req.body
-    
-    if (!title || !req.files?.audio?.[0]) {
-      return res.status(400).json({ error: 'Title and audio file required' })
-    }
+    const { title, artist, genre_id } = req.body
+    const audioFile = req.files.audio?.[0]
+    const thumbnailFile = req.files.thumbnail?.[0]
 
-    const audioFile = req.files.audio[0]
-    const thumbFile = req.files.thumbnail?.[0] || null
+    if (!audioFile) return res.status(400).json({ error: 'Audio file required' })
 
-    const timeStamp = Date.now()
-    const audioId = generateId()  // ✅ NATIVE
-    const thumbId = thumbFile ? generateId() : null  // ✅ NATIVE
-
-    const ext = audioFile.originalname.split('.').pop()
-    const audioPath = `audio/${timeStamp}_${audioId}.${ext}`
-    const thumbPath = thumbFile ? `thumbnails/${timeStamp}_${thumbId}.${thumbFile.originalname.split('.').pop()}` : null
-
-    // Upload audio
-    const audioUpload = await supabase.storage
-      .from('music-cms')
+    // Upload audio file
+    const audioPath = `${Date.now()}-${audioFile.originalname}`
+    const { error: audioError } = await supabase.storage
+      .from('audio-files')
       .upload(audioPath, Buffer.from(audioFile.buffer), { upsert: true })
-
-    if (audioUpload.error) throw audioUpload.error
+    
+    if (audioError) throw audioError
 
     // Upload thumbnail (optional)
-    if (thumbFile) {
-      const thumbUpload = await supabase.storage
-        .from('music-cms')
-        .upload(thumbPath, Buffer.from(thumbFile.buffer), { upsert: true })
-      if (thumbUpload.error) throw thumbUpload.error
+    let thumbnailPath = null
+    if (thumbnailFile) {
+      thumbnailPath = `${Date.now()}-${thumbnailFile.originalname}`
+      await supabase.storage
+        .from('audio-files')
+        .upload(thumbnailPath, Buffer.from(thumbnailFile.buffer))
     }
 
-    // Save to database
-    const { data, error } = await supabase.from('cms_tracks').insert({
-      title: title.trim(),
-      artist: artist?.trim() || 'Unknown Artist',
-      thumbnail: thumbPath,
-      audio_path: audioPath,
-      genre_id: genre_id || null,
-      duration: parseInt(duration) || 180,
-      is_active: true
-    }).select().single()
+    // Save track metadata
+    const { data, error } = await supabase
+      .from('tracks')
+      .insert({
+        title: title || audioFile.originalname.replace(/\.[^/.]+$/, ''),
+        artist: artist || 'Unknown Artist',
+        audio_path: audioPath,
+        thumbnail: thumbnailPath,
+        genre_id: genre_id || null,
+        duration: 180, // Updated by frontend player
+        is_active: true
+      })
+      .select()
+      .single()
 
     if (error) throw error
-
-    res.status(201).json({ track: data })
+    res.status(201).json(data)
   } catch (error) {
-    console.error('Upload error:', error)
     res.status(500).json({ error: error.message })
   }
 })
 
-// Stream endpoint
-router.get('/:id/stream', async (req, res) => {
+// DELETE /api/tracks/:id - Soft delete
+router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params
-    const { data: track } = await supabase
-      .from('cms_tracks')
-      .select('audio_path')
+    
+    const { data, error } = await supabase
+      .from('tracks')
+      .update({ is_active: false })
       .eq('id', id)
-      .eq('is_active', true)
+      .select()
       .single()
-
-    if (!track) return res.status(404).json({ error: 'Track not found' })
-
-    const { data: publicUrl } = supabase.storage
-      .from('music-cms')
-      .getPublicUrl(track.audio_path)
-
-    res.redirect(publicUrl.data.publicUrl)
+    
+    if (error) return res.status(400).json({ error: error.message })
+    res.json({ success: true })
   } catch (error) {
     res.status(500).json({ error: error.message })
   }

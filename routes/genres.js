@@ -1,56 +1,89 @@
 const express = require('express')
-const { supabase } = require('../lib/supabase')
+const supabase = require('../lib/supabase')
 const router = express.Router()
 
-// GET /api/genres
+// GET /api/genres - List all active genres
 router.get('/', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('genres')
       .select('*')
       .eq('is_active', true)
-      .order('name')
+      .order('name', { ascending: true })
     
-    if (error) throw error
-    res.json({ genres: data || [] })
+    if (error) return res.status(400).json({ error: error.message })
+    res.json(data || [])
   } catch (error) {
     res.status(500).json({ error: error.message })
   }
 })
 
-// POST /api/genres
+// POST /api/genres - Create genre
 router.post('/', async (req, res) => {
   try {
     const { name, color } = req.body
     
     if (!name || name.length < 2) {
-      return res.status(400).json({ error: 'Name required (min 2 chars)' })
+      return res.status(400).json({ error: 'Name must be 2+ characters' })
     }
 
     const { data, error } = await supabase
       .from('genres')
-      .insert({ name: name.trim(), color: color || '#3B82F6', is_active: true })
+      .insert({
+        name: name.trim(),
+        color: color || '#8b5cf6',
+        is_active: true
+      })
       .select()
       .single()
     
-    if (error) throw error
-    res.status(201).json({ genre: data })
+    if (error) return res.status(400).json({ error: error.message })
+    res.status(201).json(data)
   } catch (error) {
     res.status(500).json({ error: error.message })
   }
 })
 
-// DELETE /api/genres/:id
+// PUT /api/genres/:id - Update genre
+router.put('/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    const { name, color } = req.body
+    
+    const { data, error } = await supabase
+      .from('genres')
+      .update({ 
+        name: name?.trim(),
+        color: color || '#8b5cf6'
+      })
+      .eq('id', id)
+      .eq('is_active', true)
+      .select()
+      .single()
+    
+    if (error) return res.status(400).json({ error: error.message })
+    if (!data) return res.status(404).json({ error: 'Genre not found' })
+    res.json(data)
+  } catch (error) {
+    res.status(500).json({ error: error.message })
+  }
+})
+
+// DELETE /api/genres/:id - Soft delete
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params
-    const { error } = await supabase
+    
+    const { data, error } = await supabase
       .from('genres')
       .update({ is_active: false })
       .eq('id', id)
+      .select()
+      .single()
     
-    if (error) throw error
-    res.json({ message: 'Genre soft-deleted' })
+    if (error) return res.status(400).json({ error: error.message })
+    if (!data) return res.status(404).json({ error: 'Genre not found' })
+    res.json({ success: true, message: 'Genre soft deleted' })
   } catch (error) {
     res.status(500).json({ error: error.message })
   }
